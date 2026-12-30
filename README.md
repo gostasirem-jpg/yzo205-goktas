@@ -1,72 +1,66 @@
-# yzo205-chat-ui
+# Göktaş AI – YZO 205 LLM Deployment Projesi
 
-"Goktas" sohbet botunun Streamlit ile yazılmış web arayüzü.
-YZO 205 Operasyonel Yapay Zekâ dersi dönem projesidir.
+**İrem Göktaş – 250563018**
+YZO 205 Operasyonel Yapay Zekâ dersi dönem projesi.
 
-Arayüz modeli kendisi çalıştırmaz: soruları `gostasirem/yzo205-llm-api` imajındaki API'ye gönderir.
+Göktaş, Türkçe ve İngilizce konuşan bir sohbet botudur. Qwen3-4B dil modeli, YZO 205 dersinin konularında (Docker, AWS, model dağıtımı, kuantizasyon, LoRA) **LoRA yöntemiyle eğitildi**. Bot, AWS EC2 üzerinde Docker konteynerleriyle çalışır ve Apache ile 80 portundan yayınlanır. Cevaplar Türkçe ve İngilizce olarak sesli de okunur (TTS).
 
-## Hızlı başlangıç
+## Mimari
 
-İki konteyner aynı Docker ağında birbirini adıyla bulur:
+```
+Tarayıcı ──HTTP:80──> Apache (reverse proxy) ──> chat-ui konteyneri (Streamlit, :8501)
+                                                        │  http://llm-api:8000/api/sor
+                                                        ▼
+                                                 llm-api konteyneri (Flask + llama.cpp)
+                                                 Qwen3-4B, LoRA ile eğitilmiş, 4 bit (Q4_K_M)
+```
+
+İki konteyner aynı Docker ağında (`yzo-net`) birbirini adıyla bulur. İkisi de `--restart unless-stopped` ile çalışır; SSH kapansa ya da sunucu yeniden açılsa bile sistem kendiliğinden ayağa kalkar.
+
+## Bağlantılar
+
+| Ne | Nerede |
+|---|---|
+| Model API imajı | https://hub.docker.com/r/gostasirem/yzo205-llm-api (`v7`) |
+| Sohbet arayüzü imajı | https://hub.docker.com/r/gostasirem/yzo205-chat-ui (`v5`) |
+| Eğitilmiş model (GGUF + LoRA ekleri) | https://huggingface.co/goktas-ai/Qwen3-4B-YZO205-GGUF |
+
+## Klasörler
+
+| Klasör | İçerik |
+|---|---|
+| `llm-api/` | Modeli HTTP API olarak sunan Flask servisi ve Dockerfile'ı (çok aşamalı derleme) |
+| `chat-ui/` | Streamlit sohbet arayüzü; Piper ile Türkçe ve İngilizce seslendirme |
+| `egitim/` | LoRA eğitim veri seti (514 soru-cevap), veri üreticisi ve Google Colab eğitim defteri |
+| `olcum/` | Modelleri aynı soru setleriyle karşılaştıran ölçüm betiği |
+
+## Eğitim (LoRA)
+
+- **Temel model:** Qwen3-4B, Unsloth ile 4 bitte yüklendi (QLoRA)
+- **Veri:** 514 Türkçe ve İngilizce soru-cevap (458 ders konusu, 56 genel bilgi)
+- **Ayarlar:** r=16, 2 epoch, öğrenme oranı 1e-4. Eğitilen parametre: 4,06 milyarın 33 milyonu (%0,81)
+- **Yer:** Google Colab, ücretsiz T4 GPU (~10 dk)
+- **Denemeler:** 1. tur az öğrendi (kayıp ~1,4). 2. tur aşırı öğrendi (kayıp ~0,015) ve genel bilgisi bozuldu. 3. turda (bu ayarlar) ara nokta bulundu (kayıp ~0,75).
+
+## Ölçüm (sunucuda, eğitimde kullanılmayan 59 soru)
+
+| Set | v6 (eğitimsiz) | v7 (LoRA) |
+|---|---|---|
+| Türkçe (12) | 10 | 11 |
+| İngilizce (12) | 12 | 12 |
+| Genel kültür (10) | 8 | 10 |
+| Konu – Türkçe (15) | 9 | 11 |
+| Konu – İngilizce (10) | 8 | 7 |
+| **Toplam (59)** | **47** | **51** |
+
+Puanlar anahtar kelimeye bakılarak otomatik verildi. Bilinen sınırlama: Model bazı ayrıntıları hâlâ uydurabiliyor (örneğin kendi eğitim ayrıntıları ya da ses programının adı).
+
+## Çalıştırma
 
 ```bash
 docker network create yzo-net
-docker run -d --name llm-api --network yzo-net --restart unless-stopped gostasirem/yzo205-llm-api:v6
+docker run -d --name llm-api --network yzo-net --restart unless-stopped gostasirem/yzo205-llm-api:v7
 docker run -d --name bot --network yzo-net -p 127.0.0.1:8501:8501 --restart unless-stopped gostasirem/yzo205-chat-ui:v5
 ```
 
-Arayüz: `http://localhost:8501`
-
-## Özellikler
-
-- Sohbet geçmişi: son 6 mesaj API'ye bağlam olarak gönderilir
-- Model durumu paneli: API hazır değilse uyarı ve "Durumu yenile" düğmesi
-- Son cevap süresi ve mesaj sayısı
-- Türkçe ve İngilizce: soru hangi dilde sorulursa cevap o dilde gelir
-- Sesli cevap (TTS): cevaplar sunucuda Piper ile seslendirilir ve tarayıcıda çalınır. Cevabın diline göre Türkçe ya da İngilizce ses seçilir.
-  Ses sunucuda üretildiği için kullanıcının bilgisayarında ses paketi yüklü olması gerekmez.
-  Yan paneldeki "Cevapları sesli oku" anahtarıyla kapatılabilir.
-- "Yeni sohbet" düğmesi
-- Siyah, gri ve beyaz tema
-
-## Ortam değişkenleri
-
-| Değişken | Varsayılan | Açıklama |
-|---|---|---|
-| `API_URL` | `http://llm-api:8000` | llm-api servisinin adresi |
-| `SES_MODELI` | `/opt/sesler/tr_TR-dfki-medium.onnx` | Türkçe Piper sesi (imajın içinde) |
-| `SES_MODELI_EN` | `/opt/sesler/en_US-ryan-medium.onnx` | İngilizce Piper sesi (imajın içinde) |
-
-## 80 portundan yayınlama (Apache)
-
-Projede arayüz yalnızca sunucunun içinden erişilebilir (`127.0.0.1:8501`) ve Apache, 80 portuna gelen istekleri ona iletir.
-Streamlit canlı bağlantı için WebSocket kullandığı için `/_stcore/stream` yolu ayrıca yönlendirilmelidir:
-
-```apache
-ProxyPass        /_stcore/stream ws://127.0.0.1:8501/_stcore/stream
-ProxyPassReverse /_stcore/stream ws://127.0.0.1:8501/_stcore/stream
-ProxyPass        / http://127.0.0.1:8501/
-ProxyPassReverse / http://127.0.0.1:8501/
-```
-
-Gerekli Apache modülleri: `proxy`, `proxy_http`, `proxy_wstunnel`.
-
-## Teknik bilgiler
-
-- Streamlit 1.68.0, Python 3.12, piper-tts 1.9.0 (GPL-3.0)
-- Sesler: `tr_TR-dfki-medium` ve `en_US-ryan-medium` (rhasspy/piper-voices). İkisinin lisansı da CC BY-NC-SA 4.0
-- Ölçülen seslendirme hızı (AWS EC2 m7i-flex.large): Türkçe 2,21 sn'lik ses 0,18 sn'de, İngilizce 1,9 sn'lik ses 0,15 sn'de üretildi
-- Ölçülen bellek kullanımı: ~163 MiB
-- Konteyner, yetkisiz bir kullanıcıyla (`uygulama`, uid 1000) çalışır
-- HEALTHCHECK: `/_stcore/health` her 30 sn'de bir yoklanır
-- API'den cevap için en fazla 180 sn beklenir
-
-## Sürümler
-
-| Etiket | Değişiklik |
-|---|---|
-| `v1` | İlk sürüm |
-| `v2` | Yan paneldeki model adı API'den okunur |
-| `v3` | Cevaplar sesli okunur (Piper TTS) |
-| `v4` | Türkçe ve İngilizce arayüz; cevabın diline göre ses seçilir |
-| `v5` | Açıklama metni güncellendi (cevaplar artık birkaç saniye sürüyor) |
+Apache, 80 portuna gelen istekleri `127.0.0.1:8501`'e iletir (ayrıntı: `chat-ui/README.md`).
